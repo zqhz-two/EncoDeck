@@ -38,6 +38,8 @@ jobs:
           $version = ''
           if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -like 'v*') { $version = $env:GITHUB_REF_NAME.Substring(1) }
           elseif ($env:GITHUB_EVENT_NAME -eq 'push' -and $env:GITHUB_REF -eq 'refs/heads/main' -and $top -and $top -ne 'Unreleased') { $version = $top }
+          # Fork versions (1.19.0-atommax.2) are released unsigned by fork-release.yml from their tag, never here.
+          if ($version -like '*-atommax*') { Write-Host "Fork version $version is released by fork-release.yml."; $version = '' }
           $release = $false
           if ($version) {
             $prefix = [regex]::Match((Get-Content Directory.Build.props -Raw), '<VersionPrefix>([^<]+)</VersionPrefix>').Groups[1].Value

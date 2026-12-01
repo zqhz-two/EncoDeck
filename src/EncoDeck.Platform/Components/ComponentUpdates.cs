@@ -34,7 +34,7 @@ public sealed class ComponentUpdateClient(HttpClient http, SemanticVersion app, 
 {
     private const long MaxList = 4L * 1024 * 1024;
     private const long MaxManifest = 64 * 1024;
-    private readonly Uri _api = releasesApi ?? GitHubUpdateClient.DefaultReleasesApi;
+    private readonly Uri _api = releasesApi ?? ComponentCatalog.ReleasesApi;
 
     public async Task<ComponentUpdateResult> CheckAsync(string id, int contract, string? newerThan, bool includePrerelease, CancellationToken ct = default)
     {

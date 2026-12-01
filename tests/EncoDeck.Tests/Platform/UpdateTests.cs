@@ -95,8 +95,81 @@ public sealed class GitHubUpdateTests : IDisposable
         Content = new StringContent(JsonSerializer.Serialize(releases), Encoding.UTF8, "application/json"),
     });
 
+    /// <summary>The upstream-style tests below run on an unrestricted channel; the fork channel has its own tests.</summary>
+    private static readonly UpdateChannel AnyTag = new("TIANLI0/EncoDeck", null);
+
     private GitHubUpdateClient Client(HttpMessageHandler handler, string current = "0.5.0") =>
-        new(new HttpClient(handler), _root, SemanticVersion.Parse(current), Api);
+        new(new HttpClient(handler), _root, SemanticVersion.Parse(current), Api, AnyTag);
+
+    // ---- Fork channel (zqhz-two/EncoDeck, v*-atommax.*) ----------------------------------------------------------
+
+    private const string Fork = "zqhz-two/EncoDeck";
+
+    private static object ForkRelease(string tag, bool prerelease = true, string repository = Fork) => new
+    {
+        tag_name = tag, name = $"EncoDeck {tag} (Atom Max 2.0)", draft = false, prerelease, html_url = $"https://github.com/{repository}/releases/tag/{tag}",
+        published_at = "2026-12-02T00:00:00Z",
+        assets = new object[]
+        {
+            new { name = $"EncoDeck-Setup-{tag.TrimStart('v')}-win-x64.exe", size = 1000L,
+                browser_download_url = $"https://github.com/{repository}/releases/download/{tag}/EncoDeck-Setup-{tag.TrimStart('v')}-win-x64.exe",
+                digest = "sha256:" + new string('a', 64) },
+        },
+    };
+
+    private static List<GitHubRelease> Parse(params object[] releases) =>
+        JsonSerializer.Deserialize(JsonSerializer.Serialize(releases), GitHubJsonContext.Default.ListGitHubRelease)!;
+
+    [Fact]
+    public void ForkChannel_OffersOnlyAtomMaxReleases_NewestWins_EvenWhenGitHubFlagsThemPrerelease()
+    {
+        var releases = Parse(
+            ForkRelease("v1.19.0-atommax.1"),
+            ForkRelease("v1.19.0-atommax.2"),
+            ForkRelease("v1.19.0-atommax.10"),
+            ForkRelease("v1.19.0", prerelease: false),        // an upstream tag mirrored into the fork
+            ForkRelease("v1.20.0", prerelease: false),        // a newer upstream version
+            ForkRelease("v1.21.0-beta.1"),
+            ForkRelease("lhdc-v1.0.0-r1", prerelease: false));
+        var best = GitHubUpdateClient.SelectRelease(releases, includePrerelease: false, UpdateChannel.Fork);
+        Assert.NotNull(best);
+        Assert.Equal("1.19.0-atommax.10", best.Version.ToString());
+        Assert.StartsWith("https://github.com/zqhz-two/EncoDeck/releases/download/", best.Installer.DownloadUrl.AbsoluteUri);
+        Assert.Equal("1.19.0-atommax.10", GitHubUpdateClient.SelectRelease(releases, includePrerelease: true, UpdateChannel.Fork)!.Version.ToString());
+    }
+
+    [Fact]
+    public void ForkChannel_NeverOffersUpstreamOnly()
+    {
+        var upstream = Parse(ForkRelease("v1.20.0", prerelease: false, repository: "TIANLI0/EncoDeck"), ForkRelease("v1.21.0-beta.1", repository: "TIANLI0/EncoDeck"));
+        Assert.Null(GitHubUpdateClient.SelectRelease(upstream, includePrerelease: true, UpdateChannel.Fork));
+        // An atommax tag whose installer is hosted elsewhere (e.g. upstream) is not taken either.
+        Assert.Null(GitHubUpdateClient.SelectRelease(Parse(ForkRelease("v1.19.0-atommax.3", repository: "TIANLI0/EncoDeck")), includePrerelease: true, UpdateChannel.Fork));
+    }
+
+    [Fact]
+    public void ForkChannel_DefaultsAndVersionOrder()
+    {
+        Assert.Equal("https://api.github.com/repos/zqhz-two/EncoDeck/releases?per_page=30", GitHubUpdateClient.DefaultReleasesApi.AbsoluteUri);
+        Assert.True(SemanticVersion.Parse("1.19.0-atommax.2") > SemanticVersion.Parse("1.19.0-atommax.1"));
+        Assert.True(SemanticVersion.Parse("1.20.0-atommax.1") > SemanticVersion.Parse("1.19.0-atommax.9"));
+        Assert.True(UpdateChannel.Fork.Accepts(SemanticVersion.Parse("v1.19.0-atommax.2")));
+        Assert.False(UpdateChannel.Fork.Accepts(SemanticVersion.Parse("v1.20.0")));
+    }
+
+    [Fact]
+    public async Task ForkChannel_CheckOffersNewerAtomMaxBuild_AndUpToDateOnTheNewest()
+    {
+        var handler = Json(ForkRelease("v1.19.0-atommax.2"), ForkRelease("v1.20.0", prerelease: false));
+        using (var client = new GitHubUpdateClient(new HttpClient(handler, disposeHandler: false), _root, SemanticVersion.Parse("1.19.0-atommax.1"), Api))
+        {
+            var result = await client.CheckAsync(includePrerelease: false, Ct);
+            Assert.Equal(UpdateCheckOutcome.Available, result.Outcome);
+            Assert.Equal("1.19.0-atommax.2", result.Release!.Version.ToString());
+        }
+        using (var newest = new GitHubUpdateClient(new HttpClient(handler, disposeHandler: false), _root, SemanticVersion.Parse("1.19.0-atommax.2"), Api))
+            Assert.Equal(UpdateCheckOutcome.UpToDate, (await newest.CheckAsync(includePrerelease: true, Ct)).Outcome);
+    }
 
     [Fact]
     public async Task NewestStableReleaseWithInstallerIsOffered_AndRequestCarriesUserAgent()

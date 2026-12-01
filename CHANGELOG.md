@@ -4,7 +4,27 @@
 
 This file records the user-visible changes of every EncoDeck version (Keep a Changelog, Semantic Versioning). Since 1.15.0 each version lists the Chinese notes first and the English ones below the divider.
 
-## [Unreleased]
+## [1.19.0-atommax.2] - 2026-12-02 · 分支更新源修复 / Fork update source fix
+
+### 修复
+
+- 应用内更新不再把本分支（Atom Max 2.0 支持）更新成上游 TIANLI0/EncoDeck 的版本，否则会失去 Atom Max 2.0 支持。现在只检查 zqhz-two/EncoDeck 的发布，且只接受 `v*-atommax.*` 版本（较新的 atommax 版本优先），不论“包含预览版”是否打开；安装包必须来自本分支的发布。
+- 分支发布现在附带应用内更新所需的安装包 `EncoDeck-Setup-<版本>-win-x64.exe` 及其 `.sha256`（未签名，按发布的 SHA-256 校验）。
+- “关于”页的源代码、更新日志和问题反馈链接指向本分支。
+
+已被更新成上游版本的电脑：请手动下载并运行本版本的安装包（或 zip）恢复，之后应用内更新只会提供 atommax 版本。
+
+---
+
+### Fixed
+
+- The in-app updater no longer replaces this fork (Atom Max 2.0 support) with an upstream TIANLI0/EncoDeck build, which lost Atom Max 2.0 support. It now checks only zqhz-two/EncoDeck releases and accepts only `v*-atommax.*` versions (the newest atommax build wins), whether or not "include previews" is on; the installer must come from this fork's release.
+- Fork releases now include the installer the updater needs, `EncoDeck-Setup-<version>-win-x64.exe`, and its `.sha256` (unsigned, verified against the published SHA-256).
+- The About page's source, changelog and issue links point to this fork.
+
+A PC already updated to upstream: download and run this version's installer (or zip) once by hand; from then on the updater only offers atommax builds.
+
+## [1.19.0-atommax.1] - 2026-12-01 · 漫步者 Atom Max 2.0 支持 / EDIFIER Atom Max 2.0 support
 
 ### 修复
 

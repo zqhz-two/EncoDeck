@@ -34,7 +34,7 @@ public sealed class AppHost : IAsyncDisposable
             { Timeout = TimeSpan.FromSeconds(60) }, resources.DownloadRoot, resources.Invalidate);
         ResourceSync = new DeviceResourceSync(store, ResourceClient, loggers.CreateLogger<DeviceResourceSync>());
         Updates = new UpdateManager(
-            new GitHubUpdateClient(new HttpClient(), paths.UpdatesDirectory, SemanticVersion.FromAssembly(typeof(AppHost).Assembly)),
+            new GitHubUpdateClient(new HttpClient(), paths.UpdatesDirectory, SemanticVersion.FromAssembly(typeof(AppHost).Assembly), channel: UpdateChannel.Fork),
             settings, Path.Combine(paths.UpdatesDirectory, "last-check.txt"), loggers.CreateLogger<UpdateManager>());
         StoreUpdates = new StoreUpdateService(loggers.CreateLogger<StoreUpdateService>());
         Bridge = new A2dpBridgeCompanion(Path.Combine(paths.Root, "Components"), store, settings, loggers.CreateLogger<A2dpBridgeCompanion>());

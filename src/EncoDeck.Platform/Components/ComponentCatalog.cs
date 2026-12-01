@@ -113,7 +113,11 @@ public sealed record ComponentRelease
 /// <summary>The component pins built into this app (<c>components.json</c>); online releases are only offered on top of them.</summary>
 public static class ComponentCatalog
 {
+    /// <summary>Components (LHDC, A2DP Bridge) stay with upstream: the fork publishes no component releases.</summary>
     public const string Repository = "TIANLI0/EncoDeck";
+
+    /// <summary>The component releases (lhdc-v…, a2dpwb-v…); app releases in this list are never taken (their tags have no component prefix).</summary>
+    public static Uri ReleasesApi { get; } = new($"https://api.github.com/repos/{Repository}/releases?per_page=30");
     public const string LhdcId = "lhdc";
 
     /// <summary>The asset of every component release that describes it (the same shape as an entry of components.json).</summary>

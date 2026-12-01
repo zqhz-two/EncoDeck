@@ -51,17 +51,22 @@ internal sealed partial class GitHubJsonContext : JsonSerializerContext;
 /// Reads GitHub Releases for the newest installer and downloads it with size and SHA-256 verification.
 /// Uses the anonymous REST API; failures are reported as outcomes, never thrown at the caller.
 /// </summary>
-public sealed partial class GitHubUpdateClient(HttpClient http, string downloadDirectory, SemanticVersion current, Uri? releasesApi = null) : IDisposable
+/// <param name="channel">Where updates come from; this fork's <see cref="UpdateChannel.Fork"/> by default.</param>
+public sealed partial class GitHubUpdateClient(HttpClient http, string downloadDirectory, SemanticVersion current, Uri? releasesApi = null, UpdateChannel? channel = null) : IDisposable
 {
-    /// <summary>Component releases (lhdc-v…, a2dpwb-v…) share this list; their tags never parse as app versions.</summary>
-    public static Uri DefaultReleasesApi { get; } = new("https://api.github.com/repos/TIANLI0/EncoDeck/releases?per_page=30");
+    /// <summary>The fork's releases (zqhz-two/EncoDeck); never upstream's, whose builds lack Atom Max 2.0 support.</summary>
+    public static Uri DefaultReleasesApi { get; } = UpdateChannel.Fork.ReleasesApi;
 
     private const long MaxMetadata = 4L * 1024 * 1024;
     private const long MaxChecksumFile = 64 * 1024;
     private const long MaxInstaller = 1024L * 1024 * 1024;
     private static readonly TimeSpan StallTimeout = TimeSpan.FromSeconds(60);
 
-    private readonly Uri _api = releasesApi ?? DefaultReleasesApi;
+    private readonly UpdateChannel _channel = channel ?? UpdateChannel.Fork;
+
+    private Uri Api => releasesApi ?? _channel.ReleasesApi;
+
+    public UpdateChannel Channel => _channel;
 
     public SemanticVersion Current { get; } = current;
 
@@ -84,7 +89,7 @@ public sealed partial class GitHubUpdateClient(HttpClient http, string downloadD
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeout.CancelAfter(TimeSpan.FromSeconds(30));
-            using var request = Request(_api);
+            using var request = Request(Api);
             request.Headers.Accept.ParseAdd("application/vnd.github+json");
             request.Headers.TryAddWithoutValidation("X-GitHub-Api-Version", "2022-11-28");
             using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false);
@@ -101,7 +106,7 @@ public sealed partial class GitHubUpdateClient(HttpClient http, string downloadD
         catch (HttpRequestException ex) when (ex.StatusCode is null) { return new(UpdateCheckOutcome.Offline); }
         catch (Exception ex) when (ex is HttpRequestException or JsonException or InvalidDataException or IOException) { return new(UpdateCheckOutcome.Failed); }
 
-        var newest = SelectRelease(releases ?? [], includePrerelease);
+        var newest = SelectRelease(releases ?? [], includePrerelease, _channel);
         return newest is not null && newest.Version > Current ? new(UpdateCheckOutcome.Available, newest) : new(UpdateCheckOutcome.UpToDate, newest);
     }
 
@@ -109,16 +114,22 @@ public sealed partial class GitHubUpdateClient(HttpClient http, string downloadD
     /// The highest-versioned published release with an x64 installer. Drafts are never offered;
     /// pre-releases (flagged by GitHub or by a "-suffix" tag) only when <paramref name="includePrerelease"/>.
     /// A release still missing its installer is skipped, so an older complete one can still be offered.
+    /// With a <paramref name="channel"/> that names a tag channel, only that channel's versions count (any other tag,
+    /// such as an upstream "v1.20.0", is never offered), they count as stable whatever GitHub's prerelease flag says,
+    /// and only assets hosted in the channel's repository are taken.
     /// </summary>
-    internal static UpdateRelease? SelectRelease(IEnumerable<GitHubRelease> releases, bool includePrerelease)
+    internal static UpdateRelease? SelectRelease(IEnumerable<GitHubRelease> releases, bool includePrerelease, UpdateChannel? channel = null)
     {
         UpdateRelease? best = null;
         foreach (var release in releases)
         {
             if (release is null || release.Draft || !SemanticVersion.TryParse(release.TagName, out var version)) continue;
+            if (channel is not null && !channel.Accepts(version)) continue;
             bool prerelease = release.Prerelease || version.IsPrerelease;
-            if (prerelease && !includePrerelease) continue;
-            var assets = (release.Assets ?? []).Where(a => a is not null).Select(ToAsset).OfType<UpdateAsset>().ToList();
+            bool channelBuild = channel?.TagChannel is not null;
+            if (prerelease && !includePrerelease && !channelBuild) continue;
+            var assets = (release.Assets ?? []).Where(a => a is not null).Select(ToAsset).OfType<UpdateAsset>()
+                .Where(a => channel is null || channel.Hosts(a.DownloadUrl)).ToList();
             var installer = assets.FirstOrDefault(a => a.Size > 0 && InstallerName().Match(a.Name) is { Success: true } m
                 && SemanticVersion.TryParse(m.Groups["version"].Value, out var named) && named.Equals(version));
             if (installer is null) continue;
@@ -308,7 +319,7 @@ public sealed partial class GitHubUpdateClient(HttpClient http, string downloadD
         var request = new HttpRequestMessage(HttpMethod.Get, uri);
         // GitHub rejects API requests without a User-Agent.
         request.Headers.UserAgent.Add(new ProductInfoHeaderValue("EncoDeck", Current.ToString()));
-        request.Headers.UserAgent.Add(new ProductInfoHeaderValue("(+https://github.com/TIANLI0/EncoDeck)"));
+        request.Headers.UserAgent.Add(new ProductInfoHeaderValue($"(+{_channel.RepositoryUrl.AbsoluteUri.TrimEnd('/')})"));
         return request;
     }
 

@@ -33,9 +33,9 @@
                         <TextBlock x:Uid="About_Tagline" TextWrapping="Wrap" Style="{StaticResource SecondaryTextStyle}"
                                    Text="Manage your earbuds on Windows — no more reaching for your phone just to switch noise cancelling." />
                         <controls:WrapPanel Style="{StaticResource LinkRowStyle}" Margin="0,2,0,0">
-                            <HyperlinkButton x:Uid="Settings_Source" Content="Source code" NavigateUri="https://github.com/TIANLI0/EncoDeck" />
+                            <HyperlinkButton x:Uid="Settings_Source" Content="Source code" NavigateUri="https://github.com/zqhz-two/EncoDeck" />
                             <HyperlinkButton x:Uid="About_Compatibility" Content="Device compatibility" NavigateUri="https://github.com/TIANLI0/EncoDeck/blob/main/docs/COMPATIBILITY.md" />
-                            <HyperlinkButton x:Uid="About_Changelog" Content="Changelog" NavigateUri="https://github.com/TIANLI0/EncoDeck/blob/main/CHANGELOG.md" />
+                            <HyperlinkButton x:Uid="About_Changelog" Content="Changelog" NavigateUri="https://github.com/zqhz-two/EncoDeck/blob/main/CHANGELOG.md" />
                         </controls:WrapPanel>
                     </StackPanel>
                 </Grid>
@@ -173,7 +173,7 @@
                         <Button x:Name="CopyInfo" Click="OnCopySystemInfo" />
                     </controls:SettingRow>
                     <controls:WrapPanel Style="{StaticResource LinkRowStyle}">
-                        <HyperlinkButton x:Uid="About_ReportIssue" Content="Report an issue" NavigateUri="https://github.com/TIANLI0/EncoDeck/issues" />
+                        <HyperlinkButton x:Uid="About_ReportIssue" Content="Report an issue" NavigateUri="https://github.com/zqhz-two/EncoDeck/issues" />
                         <HyperlinkButton x:Uid="About_Contributing" Content="Contributing" NavigateUri="https://github.com/TIANLI0/EncoDeck/blob/main/CONTRIBUTING.md" />
                     </controls:WrapPanel>
                 </StackPanel>
