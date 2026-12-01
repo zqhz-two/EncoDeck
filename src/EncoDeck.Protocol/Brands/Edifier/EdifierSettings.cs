@@ -40,6 +40,18 @@ internal static class EdifierSettings
         new(PresetId(3), "Rock", "Edifier_Eq_Rock", CapabilitySupport.Supported),
     ];
 
+    /// <summary>
+    /// Edifier Connect EQ table 53 (classic, bass boost, clear vocals, treble boost; 4 = custom, not offered), named by
+    /// byte 13 of the 0xD8 feature report on the Atom Max 2.0.
+    /// </summary>
+    public static IReadOnlyList<EqualizerPreset> SoundEffectsTable53 { get; } =
+    [
+        new(PresetId(0), "Classic", "Edifier_Eq_Classic", CapabilitySupport.Supported),
+        new(PresetId(1), "Bass boost", "Edifier_Eq_BassBoost", CapabilitySupport.Supported),
+        new(PresetId(2), "Clear vocals", "Edifier_Eq_ClearVocals", CapabilitySupport.Supported),
+        new(PresetId(3), "Treble boost", "Edifier_Eq_TrebleBoost", CapabilitySupport.Supported),
+    ];
+
     public static string PresetId(int value) => $"edifier-eq-{value}";
 
     public static bool TryParsePresetId(string presetId, out byte value)

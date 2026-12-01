@@ -47,6 +47,18 @@ public static partial class EdifierProfiles
                 EdifierFeatures.Noise | EdifierFeatures.SoundEffect | EdifierFeatures.SceneMode,
                 Evidence: "W830NB: devicePEQ capture (BES v2, XOR payloads, sound effect), issue #18 recordings (noise slot 0x1B with ambient level, scene mode) and beta.3 hardware confirmation of scene switching",
                 Prompts: EdifierPrompts.W830)),
+        // Atom Max 2.0 (product 605) is an over-ear headset, not TWS (Edifier Connect products_release.json:
+        // IsTWS false, HeadsetType 2, protocol-version 2, encryption-method 0). Real-device session log: plaintext
+        // BES v2 over SPP, no handshake; it never answers the headset battery query 0xD0 and reports battery in
+        // byte 3 of 0xF2 (04 FF FF 2C FF 00 00 = 44 %), noise group 0x10 with the W860NB PRO values (set echoed
+        // as C1 10 xx), sound effect table 53 in 0xD5 and scene group 6 (music / game / spatial) in 0x08.
+        new EdifierProfile("edifier-605", "EDIFIER Atom Max 2.0", "atommax20", isGeneric: false,
+            spec: new EdifierSpec(EdifierFraming.V2, StateBattery: false, EdifierAnc.SlotW860,
+                EdifierFeatures.Noise | EdifierFeatures.SoundEffect | EdifierFeatures.SceneMode | EdifierFeatures.PowerOffTimer,
+                Experimental: EdifierFeatures.PowerOffTimer,
+                Evidence: "Atom Max 2.0: real-device session log (plaintext BES v2 over SPP, battery in 0xF2, noise group 0x10, sound effect, scene); power-off timer writes have no reply samples",
+                HeadsetStateBattery: true,
+                SoundEffects: EdifierSettings.SoundEffectsTable53)),
         .. CreateTwsProfiles(),
         new EdifierProfile("edifier", "EDIFIER headphones", "edifier", isGeneric: true),
     ];
@@ -143,6 +155,11 @@ internal sealed record EdifierPrompts(TimeSpan Noise, TimeSpan SoundEffect, Time
 /// <param name="Experimental">Features without reply samples: offered after read-back only while experimental features are on.</param>
 /// <param name="RequireBrand">Only match names carrying "EDIFIER" / "漫步者" (the bare model name is used by other brands).</param>
 /// <param name="Prompts">Voice prompts after a change, during which the headset ignores writes; null where none were observed.</param>
+/// <param name="HeadsetStateBattery">
+/// A headset (not TWS) that never answers <see cref="EdifierConstants.QueryBattery"/> and reports its single battery
+/// level in byte 3 of <see cref="EdifierConstants.QueryTwsState"/> (Atom Max 2.0).
+/// </param>
+/// <param name="SoundEffects">The model's sound effect presets 0–3; null for classic / pop / classical / rock.</param>
 internal sealed record EdifierSpec(
     EdifierFraming Framing,
     bool StateBattery,
@@ -152,7 +169,9 @@ internal sealed record EdifierSpec(
     string Evidence = "EDIFIER v1 protocol (mEDIFIER via OppoPodsManager). No local hardware verification.",
     IReadOnlyList<string>? Aliases = null,
     bool RequireBrand = false,
-    EdifierPrompts? Prompts = null)
+    EdifierPrompts? Prompts = null,
+    bool HeadsetStateBattery = false,
+    IReadOnlyList<EqualizerPreset>? SoundEffects = null)
 {
     /// <summary>Noise control that is offered before any read-back (v1 headphones, as before).</summary>
     public bool StaticNoise => Anc == EdifierAnc.V1 && !StateBattery;
@@ -204,7 +223,7 @@ public sealed class EdifierProfile : IControllableProfile, IBrandGestureProfile
         _offerExperimental = offerExperimental;
         Capabilities = BuildCapabilities();
         NoiseControlOptions = BuildNoiseOptions();
-        EqualizerPresets = Confirmed.HasFlag(EdifierFeatures.SoundEffect) ? EdifierSettings.SoundEffects : [];
+        EqualizerPresets = Confirmed.HasFlag(EdifierFeatures.SoundEffect) ? Spec.SoundEffects ?? EdifierSettings.SoundEffects : [];
         GestureSlots = Spec.Features.HasFlag(EdifierFeatures.KeyControl) ? [EdifierSettings.KeyControlSlot] : [];
     }
 

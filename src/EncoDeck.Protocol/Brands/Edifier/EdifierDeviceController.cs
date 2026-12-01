@@ -522,7 +522,8 @@ public sealed class EdifierDeviceController : BrandControllerBase
 
     private async Task<bool> RefreshBatteryAsync(CancellationToken cancellationToken)
     {
-        var frame = await RequestAsync(Spec.StateBattery ? EdifierConstants.QueryTwsState : EdifierConstants.QueryBattery, [], cancellationToken).ConfigureAwait(false);
+        byte command = Spec.StateBattery || Spec.HeadsetStateBattery ? EdifierConstants.QueryTwsState : EdifierConstants.QueryBattery;
+        var frame = await RequestAsync(command, [], cancellationToken).ConfigureAwait(false);
         return frame is not null && Apply(frame, StateSource.QueryResponse);
     }
 
@@ -543,6 +544,11 @@ public sealed class EdifierDeviceController : BrandControllerBase
         {
             case EdifierConstants.QueryTwsState when Spec.StateBattery && ParseTwsBattery(p, now, source) is { } battery:
                 Store.TryUpdate(DeviceId, s => s with { Battery = battery, LastUpdateSource = source });
+                return true;
+            case EdifierConstants.QueryTwsState when Spec.HeadsetStateBattery && p is [_, _, _, var headsetLevel, ..] && headsetLevel <= 100:
+                // Atom Max 2.0: 04 FF FF <percent> FF 00 00; one reading for the whole headset, shown in the Left slot.
+                var headset = Observed.From(new BatteryReading(headsetLevel, null), now, source);
+                Store.TryUpdate(DeviceId, s => s with { Battery = s.Battery with { Left = headset }, LastUpdateSource = source });
                 return true;
             case EdifierConstants.QueryBattery when !Spec.StateBattery && p is [var percent, ..] && percent <= 100:
                 // Over-ear/neckband: one reading for the whole headset, shown in the Left slot.
@@ -603,7 +609,11 @@ public sealed class EdifierDeviceController : BrandControllerBase
                 return true;
             case EdifierConstants.QueryPowerOffTimer when Spec.Features.HasFlag(EdifierFeatures.PowerOffTimer) && ParsePowerOffTimer(p) is { } minutes:
                 Confirm(EdifierFeatures.PowerOffTimer);
-                Store.TryUpdate(DeviceId, s => s with { Options = s.Options.SetItem(PowerOffOption, Observed.From(PowerOffTimerOption(minutes), now, source)), LastUpdateSource = source });
+                // Shown only where it can be set (an experimental timer stays hidden until opted in).
+                if (CurrentProfile.Offers(EdifierFeatures.PowerOffTimer))
+                {
+                    Store.TryUpdate(DeviceId, s => s with { Options = s.Options.SetItem(PowerOffOption, Observed.From(PowerOffTimerOption(minutes), now, source)), LastUpdateSource = source });
+                }
                 return true;
             default:
                 return false;

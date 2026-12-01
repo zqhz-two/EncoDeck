@@ -181,6 +181,8 @@ public sealed class EdifierSettingsTests
     [InlineData("EDIFIER FitBuds Turbo", "edifier-fitbuds-turbo")]
     [InlineData("EDIFIER FitClip Ultra", "edifier-fitclip-ultra")]
     [InlineData("EDIFIER X5 Pro", "edifier-x5-pro")]
+    [InlineData("EDIFIER Atom Max 2.0", "edifier-605")]
+    [InlineData("Atom Max 2.0", "edifier-605")]
     public void CommunityModels_MatchTheirRecordedNames(string name, string modelId) =>
         Assert.Equal(modelId, Match(name).ModelId);
 
@@ -304,6 +306,76 @@ public sealed class EdifierSettingsTests
             Assert.Equal(EdifierSettings.WindLevel, store.Current.NoiseControl?.Value.LevelId);
         });
     }
+
+    // Atom Max 2.0 real-device session (plaintext BES v2 over SPP): D0 unanswered, F2 = 04 FF FF 2C FF 00 00 (44 %),
+    // CC = 10 01 (deep), D5 = 01, 08 = 00 06, D3 = 00 00, and C1 10 02 sent as AA EC C1 00 02 10 02 6B and echoed.
+    [Fact]
+    public async Task AtomMax20_IsAHeadsetOnPlaintextV2WithBatteryInTheStateReport()
+    {
+        var device = new FakeEdifier(Hex("10 01"), version2: true)
+        {
+            Silent = [0xD0], State = Hex("04 FF FF 2C FF 00 00"), Scene = Hex("00 06"), SoundEffect = 1,
+        };
+        await RunAsync("EDIFIER Atom Max 2.0", device, false, async (controller, store) =>
+        {
+            var profile = Assert.IsType<EdifierProfile>(store.Current.Profile);
+            Assert.Equal("edifier-605", profile.ModelId);
+            Assert.False(profile.IsTws);
+            Assert.Equal(DeviceForm.Headphones, profile.Form);
+            Assert.Equal(new[] { EdifierConstants.SppServiceId }, profile.ControlServiceUuids);
+            Assert.DoesNotContain(device.Requests, r => r.Command == 0xD0);
+            Assert.Equal(44, store.Current.Battery.Left?.Value.Level);
+            Assert.Null(store.Current.Battery.Right);
+            Assert.Equal(new NoiseControlState(NoiseControlMode.NoiseCancellation, EdifierSettings.DeepLevel), store.Current.NoiseControl?.Value);
+            // Group 0x10: 深度 / 舒适 / 防风噪 noise cancelling, 环境声, 关闭.
+            Assert.Equal(new[] { EdifierSettings.DeepLevel, EdifierSettings.ComfortLevel, EdifierSettings.WindLevel },
+                profile.NoiseControlOptions.Where(o => o.LevelId is not null).Select(o => o.LevelId));
+            Assert.Equal(EdifierFeatures.Noise | EdifierFeatures.SoundEffect | EdifierFeatures.SceneMode | EdifierFeatures.PowerOffTimer, profile.Confirmed);
+            Assert.Equal(new[] { "Edifier_Eq_Classic", "Edifier_Eq_BassBoost", "Edifier_Eq_ClearVocals", "Edifier_Eq_TrebleBoost" },
+                profile.EqualizerPresets.Select(p => p.ResourceKey));
+            Assert.Equal("edifier-eq-1", store.Current.Equalizer?.Value.ActivePresetId);
+            Assert.Equal(EdifierSettings.SceneMusic, Scene(store));
+            // The power-off timer has no write samples on this model: read, but offered only as an experimental feature.
+            Assert.Null(Timer(store));
+            Assert.Equal(CommandStatus.Unsupported, (await controller.SetOptionAsync(EdifierDeviceController.PowerOffOption, 30, Ct)).Status);
+
+            Assert.True((await controller.SetNoiseControlAsync(new(NoiseControlMode.NoiseCancellation, EdifierSettings.ComfortLevel), Ct)).IsSuccess);
+            Assert.Contains(device.Written, w => w.SequenceEqual(Hex("AA EC C1 00 02 10 02 6B")));
+            Assert.Equal(EdifierSettings.ComfortLevel, store.Current.NoiseControl?.Value.LevelId);
+            Assert.True((await controller.SetNoiseControlAsync(new(NoiseControlMode.Transparency), Ct)).IsSuccess);
+            Assert.Equal(Hex("10 04"), device.Last(0xC1));
+            Assert.True((await controller.SetNoiseControlAsync(new(NoiseControlMode.Off), Ct)).IsSuccess);
+            Assert.Equal(Hex("10 05"), device.Last(0xC1));
+
+            Assert.True((await controller.SetOptionAsync(EdifierSettings.SceneOption, EdifierSettings.SceneGame, Ct)).IsSuccess);
+            Assert.Equal(Hex("01 06"), device.Last(0x09));
+            Assert.True((await controller.SetEqualizerPresetAsync("edifier-eq-3", Ct)).IsSuccess);
+            Assert.Equal(Hex("03"), device.Last(0xC4));
+
+            Assert.True((await controller.RefreshAsync(Ct)).IsSuccess);
+            Assert.DoesNotContain(device.Requests, r => r.Command == 0xD0);
+        });
+    }
+
+    [Fact]
+    public void AtomMax20_RecordedFramesDecodeAndACorruptLengthDoesNotHoldLaterAnswers()
+    {
+        var decoder = new EdifierFrameDecoder(version2: true);
+        var battery = Assert.Single(decoder.Feed(Hex("BB EC F2 00 07 04 FF FF 2C FF 00 00 CD")));
+        Assert.Equal(Hex("04 FF FF 2C FF 00 00"), battery.Payload);
+        // A stray head announcing 0x0FFF payload bytes, then the real noise echo: the echo still arrives.
+        var frames = decoder.Feed(Hex("BB EC 00 0F FF BB EC C1 00 02 10 02 7C"));
+        var echo = Assert.Single(frames);
+        Assert.Equal((byte)0xC1, echo.Command);
+        Assert.Equal(Hex("10 02"), echo.Payload);
+        // A frame split across reads is still awaited, not dropped.
+        Assert.Empty(decoder.Feed(Hex("BB EC CC 00 02")));
+        Assert.Equal(Hex("10 01"), Assert.Single(decoder.Feed(Hex("10 01 86"))).Payload);
+    }
+
+    [Fact]
+    public void AtomMax20_TheHeadsetBatteryReplyIsNotATwsStateReport() =>
+        Assert.Null(EdifierDeviceController.ParseTwsBattery(Hex("04 FF FF 2C FF 00 00"), DateTimeOffset.UnixEpoch, StateSource.QueryResponse));
 
     [Fact]
     public async Task W830nb_OffersTheRecordedNoiseModesAmbientLevelsAndSoundEffect()

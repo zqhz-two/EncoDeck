@@ -1,0 +1,83 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# Unsigned fork prereleases (Atom Max 2.0 support): a v*-atommax.* tag builds x64 and ARM64 and publishes both zips
+# as a GitHub prerelease. ci.yml (signed releases, Store) ignores these tags.
+name: Fork prerelease
+
+on:
+  push:
+    tags: ["v*-atommax*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+
+jobs:
+  build:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64, ARM64]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      # EncoDeck.LeHook.dll (Labs LE Audio bitrate) is built with MinGW-w64 gcc for x64 only.
+      - name: MinGW-w64
+        if: matrix.arch == 'x64'
+        shell: pwsh
+        run: ./build/ensure-mingw.ps1
+
+      - name: Publish app (self-contained, unpackaged)
+        shell: pwsh
+        run: |
+          $rid = "win-$('${{ matrix.arch }}'.ToLowerInvariant())"
+          $suffix = if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -match '-(.+)$') { $Matches[1] } else { "ci.$env:GITHUB_RUN_NUMBER" }
+          $out = "artifacts/EncoDeck-$rid"
+          dotnet publish src/EncoDeck.App -c Release -r $rid -p:Platform=${{ matrix.arch }} -p:VersionSuffix=$suffix -o $out
+          Copy-Item LICENSE, THIRD_PARTY_NOTICES.md, README.md, README_EN.md $out/
+          foreach ($f in 'EncoDeck.exe', 'EncoDeck.pri', 'Microsoft.WindowsAppRuntime.dll', 'Microsoft.ui.xaml.dll') {
+            if (-not (Test-Path "$out/$f")) { throw "Missing $f in publish output" }
+          }
+          $name = if ($env:GITHUB_REF_TYPE -eq 'tag') { "EncoDeck-$rid-$env:GITHUB_REF_NAME.zip" } else { "EncoDeck-$rid.zip" }
+          Compress-Archive "$out/*" "artifacts/$name"
+          "{0:N1} MB" -f ((Get-Item "artifacts/$name").Length / 1MB)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: EncoDeck-${{ matrix.arch }}
+          path: artifacts/*.zip
+          if-no-files-found: error
+          retention-days: 30
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          name: EncoDeck ${{ github.ref_name }} (Atom Max 2.0)
+          prerelease: true
+          make_latest: false
+          fail_on_unmatched_files: true
+          files: dist/*.zip
+          body: |
+            非官方分支预发布：EncoDeck 1.19.0 加漫步者 Atom Max 2.0 支持（未签名）。
+            - 下载 x64 或 arm64 zip，解压后运行 EncoDeck.exe。
+            - Atom Max 2.0 按头戴耳机连接（SPP、明文 BES 新协议）：电量、深度 / 舒适 / 防风降噪、环境声、关闭、预设音效、场景模式；定时关机为实验功能。
+            Unofficial fork prerelease: EncoDeck 1.19.0 plus EDIFIER Atom Max 2.0 support (unsigned).

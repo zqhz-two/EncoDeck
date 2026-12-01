@@ -101,7 +101,17 @@ public sealed class EdifierFrameDecoder(bool version2 = false)
                     continue;
                 }
                 int size = payloadLength + 6;
-                if (_buffer.Count < size) break;
+                if (_buffer.Count < size)
+                {
+                    // A corrupt length would otherwise hold every later answer until up to 4 KB arrived. RFCOMM
+                    // is in order, so a complete frame behind an unfinished one means the unfinished head is noise.
+                    if (HasCompleteV2Frame(1))
+                    {
+                        _buffer.RemoveAt(0);
+                        continue;
+                    }
+                    break;
+                }
                 byte sum8 = 0;
                 for (int i = 0; i < size - 1; i++) sum8 = unchecked((byte)(sum8 + _buffer[i]));
                 if (_buffer[size - 1] != sum8)
@@ -136,5 +146,20 @@ public sealed class EdifierFrameDecoder(bool version2 = false)
         }
         if (_buffer.Count > MaxBuffered) _buffer.Clear();
         return frames;
+    }
+
+    /// <summary>Whether a whole BES v2 frame with a valid sum starts at or after <paramref name="from"/>.</summary>
+    private bool HasCompleteV2Frame(int from)
+    {
+        for (int i = from; i + 5 < _buffer.Count; i++)
+        {
+            if (_buffer[i] is not (EdifierConstants.ResponseHeadBb or EdifierConstants.ResponseHeadCc) || _buffer[i + 1] != EdifierConstants.AppCode) continue;
+            int size = ((_buffer[i + 3] << 8) | _buffer[i + 4]) + 6;
+            if (i + size > _buffer.Count) continue;
+            byte sum8 = 0;
+            for (int j = i; j < i + size - 1; j++) sum8 = unchecked((byte)(sum8 + _buffer[j]));
+            if (_buffer[i + size - 1] == sum8) return true;
+        }
+        return false;
     }
 }

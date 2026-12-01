@@ -4,6 +4,20 @@
 
 This file records the user-visible changes of every EncoDeck version (Keep a Changelog, Semantic Versioning). Since 1.15.0 each version lists the Chinese notes first and the English ones below the divider.
 
+## [Unreleased]
+
+### 修复
+
+- 漫步者 Atom Max 2.0 现在可以连接：它是头戴耳机而非真无线耳机，此前被当作真无线型号查询双耳电量，耳机的应答无法解析，会话随即判定失败。现按头戴耳机提供电量、深度 / 舒适 / 防风降噪、环境声、关闭、预设音效（经典 / 低音增强 / 清晰人声 / 高音增强）和场景模式（音乐 / 游戏 / 空间音效）；定时关机为实验功能。
+- 漫步者 BES 新协议：一帧长度字段损坏时不再阻塞之后的所有应答。
+
+---
+
+### Fixed
+
+- EDIFIER Atom Max 2.0 now connects: it is an over-ear headset, not TWS earbuds. It was queried as TWS earbuds, its battery answer could not be parsed and the session failed. It now offers battery, deep / comfort / anti-wind noise cancelling, ambient, off, sound effects (classic / bass boost / clear vocals / treble boost) and scenes (music / game / spatial sound); the auto power-off timer is experimental.
+- EDIFIER BES v2: a frame with a corrupt length no longer holds back every later answer.
+
 ## [1.19.0] - 2026-12-01 · REDMI Buds 8 Pro 适配与升级修复 / REDMI Buds 8 Pro support and an upgrade fix
 
 ### 新增

@@ -260,16 +260,17 @@ EQ：LE Audio 下设备只上报预设 id，EncoDeck 按编号显示名称（Off
 | EDIFIER W200BT Plus | 电量；预设音效、定时关机（耳机回读后显示）；无降噪 |
 | EDIFIER W200BT | 电量、降噪、通透 |
 | EDIFIER W860NB PRO | 电量；深度 / 舒适 / 防风降噪、环境声、关闭 |
+| EDIFIER Atom Max 2.0 | 电量；深度 / 舒适 / 防风降噪、环境声、关闭；预设音效（经典 / 低音增强 / 清晰人声 / 高音增强）；场景模式（音乐 / 游戏 / 空间音效）；定时关机为实验功能 |
 | EDIFIER W830NB | 电量；深度 / 舒适 / 宽频 / 防风降噪、环境声（−3～+3）、关闭；预设音效（经典 / 流行 / 古典 / 摇滚）；场景模式（音乐 / 游戏 / 空间音效），回读确认后直接提供 |
 | 漫步者・花再 Evo Pro | 左右耳电量；降噪、防风降噪、环境声、关闭 |
 | EDIFIER FitBuds Turbo | 左右耳电量；降噪、防风降噪、环境声、关闭；游戏模式 |
 | EDIFIER FitClip Ultra | 左右耳电量、游戏模式；无降噪 |
 | EDIFIER X5 Pro | 左右耳与充电盒电量；降噪、环境声、关闭；游戏模式和佩戴检测开关为实验功能 |
-| EDIFIER Lolli 3、EDIFIER Lolli3 ANC、EDIFIER LolliPods 2022、EDIFIER Lolli Pro 2、EDIFIER Lolli Pods Pro、EDIFIER LolliClip、EDIFIER ATOMBUDS at03、EDIFIER Atombuds AS02、EDIFIER AtomBuds、EDIFIER ATOMBUDS A1、EDIFIER Lolli Pro 3、EDIFIER Lolli Pro 2S、EDIFIER Atom Max、EDIFIER AtomBuds Plus、EDIFIER Lolli Pro 3i、EDIFIER Lolli ANC、EDIFIER Lolli Pro 5、EDIFIER Atom Lace、EDIFIER Atom Dot、EDIFIER LolliClip AI、EDIFIER Lolli Air、EDIFIER Lolli Pro SE、EDIFIER Atom CC、EDIFIER Atom ANC、EDIFIER Atom Evo、EDIFIER Lolli5 ANC、EDIFIER LolliClip SE、EDIFIER Atom Max 2.0 | 左右耳与充电盒电量；降噪 / 通透仅在耳机回读确认后显示 |
+| EDIFIER Lolli 3、EDIFIER Lolli3 ANC、EDIFIER LolliPods 2022、EDIFIER Lolli Pro 2、EDIFIER Lolli Pods Pro、EDIFIER LolliClip、EDIFIER ATOMBUDS at03、EDIFIER Atombuds AS02、EDIFIER AtomBuds、EDIFIER ATOMBUDS A1、EDIFIER Lolli Pro 3、EDIFIER Lolli Pro 2S、EDIFIER Atom Max、EDIFIER AtomBuds Plus、EDIFIER Lolli Pro 3i、EDIFIER Lolli ANC、EDIFIER Lolli Pro 5、EDIFIER Atom Lace、EDIFIER Atom Dot、EDIFIER LolliClip AI、EDIFIER Lolli Air、EDIFIER Lolli Pro SE、EDIFIER Atom CC、EDIFIER Atom ANC、EDIFIER Atom Evo、EDIFIER Lolli5 ANC、EDIFIER LolliClip SE | 左右耳与充电盒电量；降噪 / 通透仅在耳机回读确认后显示 |
 
-真无线型号按型号使用 SPP 或 GATT 控制通道（Lolli Pods Pro 仅 GATT），连接后先用只读状态查询协商帧版本，不发送控制命令试探。电量来自 TWS 状态查询，离线（0）和不可用（255）不显示为 0%；只有单耳在线时不保留另一耳的旧读数。Lolli / Atom 等 28 款目录真无线型号均未真机验证，暂不支持充电状态、降噪档位和 EQ。
+真无线型号按型号使用 SPP 或 GATT 控制通道（Lolli Pods Pro 仅 GATT），连接后先用只读状态查询协商帧版本，不发送控制命令试探。电量来自 TWS 状态查询，离线（0）和不可用（255）不显示为 0%；只有单耳在线时不保留另一耳的旧读数。Lolli / Atom 等 27 款目录真无线型号均未真机验证，暂不支持充电状态、降噪档位和 EQ。
 
-头戴与社区记录型号的证据：W820NB、W820NB 双金标版、W200BT Plus 有社区真机测试或完整抓包（mEDIFIER、Macifier）；W860NB PRO、花再 Evo Pro、FitBuds Turbo、FitClip Ultra 有社区真机记录（HyperEars）；W830NB 有社区真机抓包（devicePEQ，BES 新协议、异或编码与预设音效）和用户在 [#18](https://github.com/TIANLI0/EncoDeck/issues/18) 记录的降噪、环境声档位与场景模式上报，用户已在 1.15.0-beta.3 确认场景切换提示音、界面回显与按键同步正常，场景模式不再需要实验开关；环境声逐档写入仍待新版真机复测；X5 Pro 有社区贡献者的电量与降噪测试（BudsLink），游戏模式和佩戴检测没有应答样本，因此只在开启实验功能后提供。除上述 W830NB 用户反馈外，EncoDeck 未在这些型号上真机验证。
+头戴与社区记录型号的证据：W820NB、W820NB 双金标版、W200BT Plus 有社区真机测试或完整抓包（mEDIFIER、Macifier）；W860NB PRO、花再 Evo Pro、FitBuds Turbo、FitClip Ultra 有社区真机记录（HyperEars）；W830NB 有社区真机抓包（devicePEQ，BES 新协议、异或编码与预设音效）和用户在 [#18](https://github.com/TIANLI0/EncoDeck/issues/18) 记录的降噪、环境声档位与场景模式上报，用户已在 1.15.0-beta.3 确认场景切换提示音、界面回显与按键同步正常，场景模式不再需要实验开关；环境声逐档写入仍待新版真机复测；X5 Pro 有社区贡献者的电量与降噪测试（BudsLink），游戏模式和佩戴检测没有应答样本，因此只在开启实验功能后提供。Atom Max 2.0 是头戴耳机（官方型号表 IsTWS = false），按用户真机会话日志实现：SPP 上的明文 BES 新协议，不应答 0xD0，电量在 0xF2 第 4 字节，降噪为 0x10 组；定时关机写入没有应答样本，只在开启实验功能后提供。除上述 W830NB 用户反馈外，EncoDeck 未在这些型号上真机验证。
 
 - 每项设置都先查询，耳机给出有效应答后才显示；写入后再次查询确认，耳机未采用时提示失败并保留原值。
 - 定时关机只提供 5 / 15 / 30 分钟、1 / 3 小时与关闭；关闭使用单独的取消命令，不会发送 0 分钟（会立即关机）。

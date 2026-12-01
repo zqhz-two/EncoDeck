@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Model facts from Edifier Connect 8.5.3 assets/products_release.json.
+// Model facts from Edifier Connect 8.5.3 assets/products_release.json. Atom Max 2.0 (605) is an over-ear
+// headset there (IsTWS false) and is listed with the headphones in EdifierProfiles.cs.
 // Community TWS models: see CreateCommunityTwsProfiles (HyperEars and BudsLink, GPL-3.0).
 using EncoDeck.Core.Profiles;
 
@@ -36,7 +37,6 @@ public static partial class EdifierProfiles
         new EdifierProfile("edifier-547", "EDIFIER Atom Evo", "atomevo", false, isTws: true, hasSpp: true, gattService: "48093503-1a48-11e9-ab14-d663bd873d93"),
         new EdifierProfile("edifier-578", "EDIFIER Lolli5 ANC", "lolli5anc", false, isTws: true, hasSpp: true, gattService: "48093203-1a48-11e9-ab14-d663bd873d93"),
         new EdifierProfile("edifier-586", "EDIFIER LolliClip SE", "lolliclipse", false, isTws: true, hasSpp: true, gattService: "48096603-1a48-11e9-ab14-d663bd873d93"),
-        new EdifierProfile("edifier-605", "EDIFIER Atom Max 2.0", "atommax20", false, isTws: true, hasSpp: true, gattService: "48098903-1a48-11e9-ab14-d663bd873d93"),
         .. CreateCommunityTwsProfiles(),
     ];
 
