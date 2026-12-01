@@ -4,6 +4,30 @@
 
 This file records the user-visible changes of every EncoDeck version (Keep a Changelog, Semantic Versioning). Since 1.15.0 each version lists the Chinese notes first and the English ones below the divider.
 
+## [1.19.0-atommax.3] - 2026-12-02 · Atom Max 2.0 切换可靠性 / Atom Max 2.0 switching reliability
+
+### 修复
+
+- 漫步者 Atom Max 2.0：切换降噪、音效或场景时，耳机已播报切换，应用却提示“耳机没有响应，设置未改变”并把界面改回原值。原因：手机上的漫步者官方 App 打开并通过多点连接同时连着耳机时，耳机对电脑这条连接的应答会延迟（实测约 1.06 秒）或丢失（可能被发往手机那条控制连接）；而应用此前只认 2 秒内按命令匹配的应答，读回过早得到旧值即判定失败，后台轮询还可能抢走应答。
+- 现在写入后最多等 2.5 秒应答；带新值的状态上报同样算确认；没有应答时，会分几次读回（间隔 1.5 秒）再判断，只有读回仍是旧值或全部无应答时才提示失败并恢复原值。未确认的写入不会重发，避免来回切换。写入及确认期间暂停后台查询。
+- 界面立即显示新的选择（音效和场景也一样），确认较慢时显示进度圈。
+
+### 新增
+
+- 在手机官方 App 或耳机按键上切换的降噪、音效、场景，会同步显示在电脑上：应用耳机发来的状态帧（包括 `C1`/`CC`/`C4`/`D5`/`09`/`08` 形式）；若耳机没有发送，主窗口或托盘面板显示期间每 4 秒轻量读取一次，窗口激活时立即读取。
+
+---
+
+### Fixed
+
+- EDIFIER Atom Max 2.0: switching noise control, sound effect or scene could show "The headset did not respond, the setting was not changed" and revert the UI although the headset announced the change. Cause: while the official EDIFIER app is open on a phone that is also connected to the headset (multipoint), the headset answers this PC late (about 1.06 s observed) or not at all (likely routed to the phone's control link). The app took only an answer matched by command within 2 s, failed when an early read-back still showed the old value, and a background poll could take the answer.
+- Writes now wait 2.5 s for the echo, accept a state report carrying the new value, and without an answer verify by reading back a few times (1.5 s apart). Only a read-back still showing the old value, or no answer at all, reports a failure and reverts. An unverified write is never sent again, so nothing switches twice. Background queries pause during a write and its verification.
+- The new choice shows at once (sound effect and scene too), with a spinner when confirmation is slow.
+
+### Added
+
+- Changes made in the phone's official app or with the headset's button now show on the PC: state frames the headset sends (`C1`/`CC`/`C4`/`D5`/`09`/`08` style) are applied, and as a fallback the shown settings are read every 4 s while the main window or tray panel is shown, and at once when a window is activated.
+
 ## [1.19.0-atommax.2] - 2026-12-02 · 分支更新源修复 / Fork update source fix
 
 ### 修复

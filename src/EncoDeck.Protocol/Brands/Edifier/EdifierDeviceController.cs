@@ -26,6 +26,24 @@ public sealed class EdifierDeviceController : BrandControllerBase
     internal static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(2);
     internal static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(30);
 
+    /// <summary>
+    /// How long a BES v2 write waits for its echo. The Atom Max 2.0 echoes within 50–200 ms, but one echo came after
+    /// 1.06 s and some never came while the official app on a phone held the headset's other (multipoint) control link.
+    /// </summary>
+    internal static readonly TimeSpan WriteAckTimeoutV2 = TimeSpan.FromMilliseconds(2500);
+
+    /// <summary>Pause between verification read-backs of a write whose result is not known yet.</summary>
+    internal static TimeSpan VerifyRetryDelay { get; set; } = TimeSpan.FromMilliseconds(1500);
+
+    /// <summary>Detail of a write the headset's read-back shows was not applied.</summary>
+    public const string NotAppliedDetail = "The headset kept the previous setting.";
+
+    /// <summary>
+    /// One exchange with the headset at a time: a write with its verification, or a background refresh. A poll
+    /// never interleaves its queries with a pending write's echo and read-back.
+    /// </summary>
+    private readonly SemaphoreSlim _traffic = new(1, 1);
+
     /// <summary>The W860NB PRO plays a ~1.9 s voice prompt after a noise change and ignores requests meanwhile (HyperEars).</summary>
     private static readonly TimeSpan PromptRetryDelay = TimeSpan.FromSeconds(2);
 
@@ -49,7 +67,7 @@ public sealed class EdifierDeviceController : BrandControllerBase
 
     private EdifierFrameDecoder _decoder = new();
     private readonly Lock _gate = new();
-    private readonly List<(byte Command, TaskCompletionSource<EdifierFrame> Waiter)> _waiters = [];
+    private readonly List<(Func<EdifierFrame, bool> Accepts, TaskCompletionSource<EdifierFrame> Waiter)> _waiters = [];
     private readonly CancellationTokenSource _pollStop = new();
     private Task? _pollTask;
     private readonly TaskCompletionSource _deferredSettings = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -222,7 +240,7 @@ public sealed class EdifierDeviceController : BrandControllerBase
             TaskCompletionSource<EdifierFrame>? waiter = null;
             lock (_gate)
             {
-                int index = _waiters.FindIndex(w => w.Command == frame.Command);
+                int index = _waiters.FindIndex(w => w.Accepts(frame));
                 if (index >= 0)
                 {
                     waiter = _waiters[index].Waiter;
@@ -237,8 +255,13 @@ public sealed class EdifierDeviceController : BrandControllerBase
             else
             {
                 if (frame.Command == EdifierConstants.StateNotice) Interlocked.Increment(ref _notices);
-                // Late or unsolicited answer: still apply what it says.
-                Apply(frame, StateSource.DeviceNotification);
+                // Late or unsolicited answer: still apply what it says. On BES v2 the headset also sends the echo of a
+                // write made on another link (the official app on a multipoint phone) to this one, and a late echo of
+                // our own write is the same news: the headset now has that setting.
+                if (!Apply(frame, StateSource.DeviceNotification) && version2 && AsReport(frame) is { } report)
+                {
+                    Apply(report, StateSource.DeviceNotification);
+                }
             }
         }
     }
@@ -285,6 +308,20 @@ public sealed class EdifierDeviceController : BrandControllerBase
 
     public override async Task<CommandResult> RefreshAsync(CancellationToken cancellationToken)
     {
+        // Waits for a pending write and its verification: their queries and answers never interleave.
+        await _traffic.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            return await RefreshCoreAsync(cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _traffic.Release();
+        }
+    }
+
+    private async Task<CommandResult> RefreshCoreAsync(CancellationToken cancellationToken)
+    {
         bool battery = await RefreshBatteryAsync(cancellationToken).ConfigureAwait(false);
         bool noise = CanQueryNoise && await RefreshNoiseAsync(cancellationToken).ConfigureAwait(false) is not null;
         if (Has(EdifierFeatures.GameMode) || Has(EdifierFeatures.SceneMode)) await QueryAsync(EdifierConstants.QueryGameMode, [], cancellationToken).ConfigureAwait(false);
@@ -315,24 +352,12 @@ public sealed class EdifierDeviceController : BrandControllerBase
     private static bool AnnouncesNoise(NoiseControlState from, NoiseControlState to) =>
         from.Mode != to.Mode || to.Mode == NoiseControlMode.NoiseCancellation && to.LevelId is not null && from.LevelId != to.LevelId;
 
-    // Prompted writes are serialized by AfterVoicePromptAsync and requests by RequestAsync; no command gate here.
+    // Writes and refreshes are serialized by _traffic inside ConfirmWriteAsync, after the optimistic value is shown.
     private Task<CommandResult> WriteNoiseAsync(NoiseControlState target, byte[] payload, CancellationToken cancellationToken) =>
-        RunCommandAsync(PendingKeys.NoiseControl, null, async ct =>
-        {
-            var ack = await RequestAsync(EdifierConstants.SetNoiseMode, payload, ct).ConfigureAwait(false);
-            // Even without an ack the write may have landed: trust a matching read-back.
-            var actual = await RefreshNoiseAsync(ct).ConfigureAwait(false);
-            // Over-ear BES headsets announce the new mode; the W830NB is given the same grace as the W860NB PRO.
-            if (actual is null && Spec.Anc is EdifierAnc.SlotW860 or EdifierAnc.SlotW830)
-            {
-                await Task.Delay(PromptRetryDelay, Context.Time, ct).ConfigureAwait(false);
-                actual = await RefreshNoiseAsync(ct).ConfigureAwait(false);
-            }
-            if (actual is null) return new CommandResult(CommandStatus.Timeout, ack is null ? PendingKeys.NoiseControl : "Read-back");
-            return EdifierSettings.Satisfies(actual, target)
-                ? CommandResult.Ok
-                : new CommandResult(ack is null ? CommandStatus.Timeout : CommandStatus.Rejected, "Device reports a different noise mode.");
-        }, cancellationToken, s => s with { NoiseControl = Observed.From(target, Now, StateSource.Optimistic) });
+        RunCommandAsync(PendingKeys.NoiseControl, null,
+            ct => ConfirmWriteAsync(EdifierConstants.SetNoiseMode, payload, EdifierConstants.QueryNoiseMode, [],
+                s => s.NoiseControl?.Value is { } actual && EdifierSettings.Satisfies(actual, target), ct),
+            cancellationToken, s => s with { NoiseControl = Observed.From(target, Now, StateSource.Optimistic) });
 
     public override Task<CommandResult> SetToggleAsync(DeviceToggle toggle, bool enabled, CancellationToken cancellationToken)
     {
@@ -372,7 +397,8 @@ public sealed class EdifierDeviceController : BrandControllerBase
         }
         return AfterVoicePromptAsync(p => p.SoundEffect, () => Store.Current.Equalizer?.Value.ActivePresetId != presetId,
             ct => WriteSettingAsync(PendingKeys.Equalizer, EdifierConstants.SetSoundEffect, [value], EdifierConstants.QuerySoundEffect, [],
-                s => s.Equalizer?.Value.ActivePresetId == presetId, ct),
+                s => s.Equalizer?.Value.ActivePresetId == presetId, ct,
+                s => s with { Equalizer = Observed.From(new EqualizerState(presetId, value), Now, StateSource.Optimistic) }),
             cancellationToken);
     }
 
@@ -434,7 +460,9 @@ public sealed class EdifierDeviceController : BrandControllerBase
         lock (_gate) extra = _sceneExtra;
         int notices = Volatile.Read(ref _notices);
         var result = await WriteSettingAsync("scene-mode", EdifierConstants.SetGameMode, [(byte)scene, extra], EdifierConstants.QueryGameMode, [],
-            s => SceneValue(s) == scene, ct).ConfigureAwait(false);
+            s => SceneValue(s) == scene, ct,
+            s => s with { Options = s.Options.SetItem(EdifierSettings.SceneOption, Observed.From(EdifierSettings.SceneModeOption(scene), Now, StateSource.Optimistic)) })
+            .ConfigureAwait(false);
         if (!result.IsSuccess && result.Status != CommandStatus.Cancelled && Volatile.Read(ref _notices) != notices)
         {
             // A notice instead of the echo and the scene unchanged: refused in the current state (spatial audio
@@ -449,8 +477,8 @@ public sealed class EdifierDeviceController : BrandControllerBase
     /// <summary>
     /// Runs a write the headset may announce with a voice prompt (<see cref="Prompts"/>; just the write on models
     /// without them). It first waits for the prompt of the previous change, made here or with the headset's
-    /// button; an unanswered write is sent once more after <see cref="PromptRetryDelay"/> (a prompt this controller
-    /// did not see); an applied change holds off the next prompted write until its own prompt is over.
+    /// button; a write the read-back shows was lost is sent once more after <see cref="PromptRetryDelay"/> (a prompt
+    /// this controller did not see), an unverified one never; an applied change holds off the next prompted write until its own prompt is over.
     /// </summary>
     /// <param name="prompt">The length of this kind of prompt.</param>
     /// <param name="changes">Whether the write changes what the headset reports, checked just before it is sent.</param>
@@ -477,7 +505,9 @@ public sealed class EdifierDeviceController : BrandControllerBase
             }
             bool announced = changes();
             var result = await write(ct).ConfigureAwait(false);
-            if (result.Status == CommandStatus.Timeout)
+            // Sent once more only when the read-back showed the headset kept its previous value (the write was lost
+            // in a prompt). An unverified write is never repeated: it may have landed.
+            if (result.Status == CommandStatus.Timeout && result.Detail == NotAppliedDetail)
             {
                 await Task.Delay(PromptRetryDelay, Context.Time, ct).ConfigureAwait(false);
                 result = await write(ct).ConfigureAwait(false);
@@ -505,20 +535,92 @@ public sealed class EdifierDeviceController : BrandControllerBase
         }
     }
 
-    /// <summary>
-    /// Sends a setting, then reads it back and checks the store; the write's own echo or
-    /// acknowledgement is never taken as the new state.
-    /// </summary>
+    /// <summary>Sends a setting under a pending marker (with an optional optimistic value) and verifies it (<see cref="ConfirmWriteAsync"/>).</summary>
     private Task<CommandResult> WriteSettingAsync(string description, byte command, byte[] payload, byte queryCommand, byte[] queryPayload,
-        Func<DeviceState, bool> applied, CancellationToken cancellationToken) =>
-        RunCommandAsync(description, null, async ct =>
+        Func<DeviceState, bool> applied, CancellationToken cancellationToken, Func<DeviceState, DeviceState>? optimistic = null) =>
+        RunCommandAsync(description, null, ct => ConfirmWriteAsync(command, payload, queryCommand, queryPayload, applied, ct), cancellationToken, optimistic);
+
+    /// <summary>
+    /// Sends a write and decides whether it landed, without ever sending it again:
+    /// <list type="number">
+    /// <item>Wait for the echo (<see cref="WriteAckTimeoutV2"/> on BES v2), or on BES v2 for a state report that already
+    /// carries the new value (the frame the headset sends every link after a change).</item>
+    /// <item>Read the setting back. An answer with the new value succeeds; an unanswered or old one is read again after
+    /// <see cref="VerifyRetryDelay"/> (a headset busy with a voice prompt or with another control link answers late).</item>
+    /// <item>Only a read-back still showing the old value fails as not applied. When no read-back is answered, the echo
+    /// decides: with it the write is trusted, without it the result is unknown and reported as a timeout.</item>
+    /// </list>
+    /// The write's own echo is never taken as the new state when a read-back answers.
+    /// </summary>
+    private async Task<CommandResult> ConfirmWriteAsync(byte command, byte[] payload, byte queryCommand, byte[] queryPayload,
+        Func<DeviceState, bool> applied, CancellationToken ct)
+    {
+        await _traffic.WaitAsync(ct).ConfigureAwait(false);
+        try
         {
-            var ack = await RequestAsync(command, payload, ct).ConfigureAwait(false);
-            var readBack = await QueryAsync(queryCommand, queryPayload, ct).ConfigureAwait(false);
-            if (readBack is null) return new CommandResult(CommandStatus.Timeout, ack is null ? description : "Read-back");
-            if (applied(Store.Current)) return CommandResult.Ok;
-            return new CommandResult(ack is null ? CommandStatus.Timeout : CommandStatus.Rejected, "The headset kept the previous setting.");
-        }, cancellationToken);
+            bool version2;
+            lock (_gate) version2 = _version2;
+            var reply = await RequestAsync(command, payload, ct, version2 ? WriteAckTimeoutV2 : RequestTimeout,
+                f => f.Command == command && IsEcho(f, payload, version2)
+                    || version2 && f.Command == queryCommand && f.Command != command && f.Payload.AsSpan().SequenceEqual(payload)).ConfigureAwait(false);
+            bool echoed = reply is not null && reply.Command == command;
+            if (reply is not null && !echoed && Apply(reply, StateSource.QueryResponse) && applied(Store.Current)) return CommandResult.Ok;
+            if (!echoed) Logger.LogInformation("EDIFIER write {Command:X2} got no echo; verifying by read-back", command);
+
+            bool keptOld = false;
+            int attempts = version2 ? 3 : 2;
+            for (int i = 0; i < attempts; i++)
+            {
+                if (i > 0) await Task.Delay(VerifyRetryDelay, Context.Time, ct).ConfigureAwait(false);
+                if (await QueryAsync(queryCommand, queryPayload, ct).ConfigureAwait(false) is null) continue;
+                if (applied(Store.Current)) return CommandResult.Ok;
+                keptOld = true;
+            }
+            if (keptOld) return new CommandResult(echoed ? CommandStatus.Rejected : CommandStatus.Timeout, NotAppliedDetail);
+            if (!echoed) return new CommandResult(CommandStatus.Timeout, "No echo and no read-back.");
+            // Echoed but every read-back went unanswered: trust the echo and stop treating the shown value as optimistic,
+            // so later reports from the headset (its button, another link) update it.
+            Settle();
+            return CommandResult.Ok;
+        }
+        finally
+        {
+            _traffic.Release();
+        }
+    }
+
+    /// <summary>
+    /// Whether a frame with the write's command is its echo. BES v2 echoes the payload as sent; a same-length frame with
+    /// another payload is a late echo of an earlier write or a change made on another link, applied as a report instead.
+    /// </summary>
+    private static bool IsEcho(EdifierFrame frame, byte[] payload, bool version2) =>
+        !version2 || frame.Payload.Length != payload.Length || frame.Payload.AsSpan().SequenceEqual(payload);
+
+    /// <summary>The state report a BES v2 set frame stands for (noise, scene / game mode, sound effect), or null.</summary>
+    private static EdifierFrame? AsReport(EdifierFrame frame) => frame.Command switch
+    {
+        EdifierConstants.SetNoiseMode => frame with { Command = EdifierConstants.QueryNoiseMode },
+        EdifierConstants.SetGameMode => frame with { Command = EdifierConstants.QueryGameMode },
+        EdifierConstants.SetSoundEffect => frame with { Command = EdifierConstants.QuerySoundEffect },
+        _ => null,
+    };
+
+    private static StateSource? SceneSource(DeviceState state) =>
+        state.Options.TryGetValue(EdifierSettings.SceneOption, out var option) ? option.Source : null;
+
+    /// <summary>Marks the optimistic values of an echoed write as confirmed by the headset.</summary>
+    private void Settle()
+    {
+        var now = Now;
+        Store.TryUpdate(DeviceId, s => s with
+        {
+            NoiseControl = s.NoiseControl is { Source: StateSource.Optimistic } noise ? Observed.From(noise.Value, now, StateSource.CommandConfirmation) : s.NoiseControl,
+            Equalizer = s.Equalizer is { Source: StateSource.Optimistic } eq ? Observed.From(eq.Value, now, StateSource.CommandConfirmation) : s.Equalizer,
+            Options = s.Options.TryGetValue(EdifierSettings.SceneOption, out var scene) && scene.Source == StateSource.Optimistic
+                ? s.Options.SetItem(EdifierSettings.SceneOption, Observed.From(scene.Value, now, StateSource.CommandConfirmation))
+                : s.Options,
+        });
+    }
 
     private async Task<bool> RefreshBatteryAsync(CancellationToken cancellationToken)
     {
@@ -589,7 +691,7 @@ public sealed class EdifierDeviceController : BrandControllerBase
                 // Like other settings, the scene is offered only after a valid device report.
                 if (CurrentProfile.Offers(EdifierFeatures.SceneMode))
                 {
-                    Store.TryUpdate(DeviceId, s => s with { Options = s.Options.SetItem(EdifierSettings.SceneOption, Observed.From(EdifierSettings.SceneModeOption(scene), now, source)), LastUpdateSource = source });
+                    Store.TryUpdate(DeviceId, s => source == StateSource.DeviceNotification && SceneSource(s) == StateSource.Optimistic ? s : s with { Options = s.Options.SetItem(EdifierSettings.SceneOption, Observed.From(EdifierSettings.SceneModeOption(scene), now, source)), LastUpdateSource = source });
                 }
                 return true;
             case EdifierConstants.QueryInEarSwitch when Spec.Features.HasFlag(EdifierFeatures.InEarSwitch) && p is [var inEar] && inEar <= 1:
@@ -605,7 +707,10 @@ public sealed class EdifierDeviceController : BrandControllerBase
             case EdifierConstants.QuerySoundEffect when Spec.Features.HasFlag(EdifierFeatures.SoundEffect) && p is [var effect]:
                 Confirm(EdifierFeatures.SoundEffect);
                 string? preset = effect <= 3 ? EdifierSettings.PresetId(effect) : null;
-                Store.TryUpdate(DeviceId, s => s with { Equalizer = Observed.From(new EqualizerState(preset, effect), now, source), LastUpdateSource = source });
+                // A write made here is verified by its own read-back; a push meanwhile does not undo its optimistic value.
+                Store.TryUpdate(DeviceId, s => source == StateSource.DeviceNotification && s.Equalizer?.Source == StateSource.Optimistic
+                    ? s
+                    : s with { Equalizer = Observed.From(new EqualizerState(preset, effect), now, source), LastUpdateSource = source });
                 return true;
             case EdifierConstants.QueryPowerOffTimer when Spec.Features.HasFlag(EdifierFeatures.PowerOffTimer) && ParsePowerOffTimer(p) is { } minutes:
                 Confirm(EdifierFeatures.PowerOffTimer);
@@ -656,14 +761,18 @@ public sealed class EdifierDeviceController : BrandControllerBase
         _ => null,
     };
 
-    /// <summary>Sends a request and waits for the frame echoing its command, or null on timeout.</summary>
-    private async Task<EdifierFrame?> RequestAsync(byte command, byte[] payload, CancellationToken cancellationToken)
+    /// <summary>
+    /// Sends a request and waits for the frame echoing its command (or the first frame <paramref name="accepts"/>),
+    /// or null after <paramref name="timeout"/> (<see cref="RequestTimeout"/> by default).
+    /// </summary>
+    private async Task<EdifierFrame?> RequestAsync(byte command, byte[] payload, CancellationToken cancellationToken,
+        TimeSpan? timeout = null, Func<EdifierFrame, bool>? accepts = null)
     {
         var waiter = new TaskCompletionSource<EdifierFrame>(TaskCreationOptions.RunContinuationsAsynchronously);
         bool version2, xor;
         lock (_gate)
         {
-            _waiters.Add((command, waiter));
+            _waiters.Add((accepts ?? (f => f.Command == command), waiter));
             version2 = _version2;
             xor = _xor;
         }
@@ -672,7 +781,7 @@ public sealed class EdifierDeviceController : BrandControllerBase
             byte[] request = version2 ? EdifierFrameCodec.EncodeV2(command, payload, xor: xor) : EdifierFrameCodec.Encode(command, payload);
             TraceFrame(FrameDirection.Sent, command, payload, version2);
             if (!await WriteAsync(request, cancellationToken).ConfigureAwait(false)) return null;
-            return await waiter.Task.WaitAsync(RequestTimeout, Context.Time, cancellationToken).ConfigureAwait(false);
+            return await waiter.Task.WaitAsync(timeout ?? RequestTimeout, Context.Time, cancellationToken).ConfigureAwait(false);
         }
         catch (TimeoutException)
         {
@@ -712,16 +821,53 @@ public sealed class EdifierDeviceController : BrandControllerBase
         trace.OnBrandFrame(direction, $"EDIFIER {(version2 ? "v2" : "v1")} {command:X2} {body}{(unsolicited ? " unsolicited" : string.Empty)}", Now);
     }
 
+    /// <summary>How often the shown settings are re-read while a window shows them (<see cref="UiAttention"/>).</summary>
+    internal static TimeSpan WatchInterval { get; set; } = TimeSpan.FromSeconds(4);
+
+    /// <summary>Where the app reports whether its windows show device state; settable for tests.</summary>
+    internal UiAttention Attention { get; set; } = UiAttention.Shared;
+
+    /// <summary>
+    /// Full refresh every <see cref="PollInterval"/>; while a window shows the device, also a light read of the shown
+    /// settings every <see cref="WatchInterval"/> and on activation. A headset that does not tell this link about a
+    /// change made with its button or from the official app on another multipoint link is caught this way. Every
+    /// read waits for a pending write (<see cref="_traffic"/>) and is skipped while one is marked pending.
+    /// </summary>
     private async Task PollAsync(CancellationToken cancellationToken)
     {
         try
         {
-            await QueryDeferredSettingsAsync(cancellationToken).ConfigureAwait(false);
-            using var timer = new PeriodicTimer(PollInterval, Context.Time);
-            while (await timer.WaitForNextTickAsync(cancellationToken).ConfigureAwait(false) && !Closed.IsCompleted)
+            await _traffic.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
             {
+                await QueryDeferredSettingsAsync(cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                _traffic.Release();
+            }
+            var nextFull = Now + PollInterval;
+            while (!cancellationToken.IsCancellationRequested && !Closed.IsCompleted)
+            {
+                var wake = Attention.WakeSignal;
+                var untilFull = nextFull - Now;
+                var wait = Attention.IsWatched && WatchInterval < untilFull ? WatchInterval : untilFull;
+                if (wait > TimeSpan.Zero)
+                {
+                    await Task.WhenAny(Task.Delay(wait, Context.Time, cancellationToken), wake).ConfigureAwait(false);
+                }
+                cancellationToken.ThrowIfCancellationRequested();
+                if (Closed.IsCompleted) break;
                 if (Store.Current.PendingCommands.Count > 0) continue;
-                await RefreshAsync(cancellationToken).ConfigureAwait(false);
+                if (Now >= nextFull)
+                {
+                    nextFull = Now + PollInterval;
+                    await RefreshAsync(cancellationToken).ConfigureAwait(false);
+                }
+                else if (Attention.IsWatched || wake.IsCompleted)
+                {
+                    await RefreshShownSettingsAsync(cancellationToken).ConfigureAwait(false);
+                }
             }
         }
         catch (OperationCanceledException)
@@ -730,6 +876,23 @@ public sealed class EdifierDeviceController : BrandControllerBase
         catch (Exception ex)
         {
             Logger.LogDebug(ex, "EDIFIER polling stopped");
+        }
+    }
+
+    /// <summary>Re-reads the noise mode, scene / game mode and sound effect the headset confirmed (no battery).</summary>
+    internal async Task RefreshShownSettingsAsync(CancellationToken ct)
+    {
+        await _traffic.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            if (Store.Current.PendingCommands.Count > 0) return;
+            if (CanQueryNoise && Has(EdifierFeatures.Noise)) await RefreshNoiseAsync(ct).ConfigureAwait(false);
+            if (Has(EdifierFeatures.GameMode) || Has(EdifierFeatures.SceneMode)) await QueryAsync(EdifierConstants.QueryGameMode, [], ct).ConfigureAwait(false);
+            if (Has(EdifierFeatures.SoundEffect)) await QueryAsync(EdifierConstants.QuerySoundEffect, [], ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            _traffic.Release();
         }
     }
 

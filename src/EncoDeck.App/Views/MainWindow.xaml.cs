@@ -45,6 +45,15 @@ public sealed partial class MainWindow : Window
         appWindow.Changed += (sender, args) =>
         {
             if (args.DidPositionChange || args.DidSizeChange || args.DidPresenterChange) TrackBounds(sender);
+            if (args.DidPresenterChange || args.DidVisibilityChange) ReportAttention();
+        };
+        // While this window is shown, controllers re-read the headset's settings so a change made with its button or
+        // from the official app on another multipoint link appears here; activation asks for a read at once.
+        VisibilityChanged += (_, _) => ReportAttention();
+        Activated += (_, args) =>
+        {
+            ReportAttention();
+            if (args.WindowActivationState != WindowActivationState.Deactivated) EncoDeck.Protocol.Brands.UiAttention.Shared.Wake();
         };
 
         Navigate("Home");
@@ -53,6 +62,7 @@ public sealed partial class MainWindow : Window
         settings.PropertyChanged += OnSettingsChanged;
         Closed += (_, _) =>
         {
+            EncoDeck.Protocol.Brands.UiAttention.Shared.SetWatched(this, false);
             settings.PropertyChanged -= OnSettingsChanged;
             // WinUI does not promise Unloaded for the pages of a closing window, so a slider write still waiting for
             // its debounce (the earbuds' EQ, a settings slider) is sent here; the writes skip the UI refresh.
@@ -60,6 +70,14 @@ public sealed partial class MainWindow : Window
         };
         ShowUpdateBadge();
         AboutItem.Loaded += (_, _) => PinUpdateBadgeToIcon();
+    }
+
+    /// <summary>Shown and not minimized: the user can see the device's state.</summary>
+    private void ReportAttention()
+    {
+        var appWindow = WindowInterop.GetAppWindow(this);
+        bool shown = appWindow.IsVisible && appWindow.Presenter is not OverlappedPresenter { State: OverlappedPresenterState.Minimized };
+        EncoDeck.Protocol.Brands.UiAttention.Shared.SetWatched(this, shown);
     }
 
     /// <summary>

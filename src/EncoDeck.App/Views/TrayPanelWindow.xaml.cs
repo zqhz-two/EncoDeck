@@ -44,6 +44,8 @@ public sealed partial class TrayPanelWindow : Window
     {
         _anchor = trayIconRect;
         _visible = true;
+        // The panel shows the headset's state: have controllers re-read it while it is open (changes made elsewhere).
+        EncoDeck.Protocol.Brands.UiAttention.Shared.SetWatched(this, true);
         Place();
         WindowInterop.GetAppWindow(this).Show(activateWindow: true);
         Activate();
@@ -71,6 +73,7 @@ public sealed partial class TrayPanelWindow : Window
     {
         if (!_visible) return;
         _visible = false;
+        EncoDeck.Protocol.Brands.UiAttention.Shared.SetWatched(this, false);
         LastHiddenAt = DateTimeOffset.UtcNow;
         WindowInterop.GetAppWindow(this).Hide();
         Hidden?.Invoke(this, EventArgs.Empty);

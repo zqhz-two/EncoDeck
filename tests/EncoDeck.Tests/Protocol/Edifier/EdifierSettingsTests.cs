@@ -922,8 +922,167 @@ public sealed class EdifierSettingsTests
         Assert.Contains(EdifierDeviceController.PowerOffTimerOption(45).Choices, c => c.Value == 45 && c.LabelKey == "PowerOff_Minutes");
     }
 
+
+    // ---- Atom Max 2.0 with the official app open on a multipoint phone (1.19.0-atommax.3) ---------------
+
+    private static FakeEdifier AtomMax() => new(Hex("10 01"), version2: true)
+    {
+        Silent = [0xD0], State = Hex("04 FF FF 2C FF 00 00"), Scene = Hex("00 06"), SoundEffect = 1,
+    };
+
+    [Fact]
+    public async Task AtomMax20_AnEchoAfter1point1SecondsStillConfirmsTheWrite()
+    {
+        var device = AtomMax();
+        device.EchoDelay = TimeSpan.FromMilliseconds(1100);
+        await RunAsync("EDIFIER Atom Max 2.0", device, false, async (controller, store) =>
+        {
+            var write = controller.SetNoiseControlAsync(new(NoiseControlMode.NoiseCancellation, EdifierSettings.ComfortLevel), Ct);
+            // Shown at once, before the headset answers.
+            Assert.Equal(EdifierSettings.ComfortLevel, store.Current.NoiseControl?.Value.LevelId);
+            Assert.Equal(StateSource.Optimistic, store.Current.NoiseControl?.Source);
+            Assert.True((await write).IsSuccess);
+            Assert.Equal(EdifierSettings.ComfortLevel, store.Current.NoiseControl?.Value.LevelId);
+            Assert.Equal(1, Writes(device, EdifierConstants.SetNoiseMode));
+            Assert.Null(store.Current.LastError);
+        });
+    }
+
+    [Fact]
+    public async Task AtomMax20_NoEchoButTheReadBackShowsTheNewValueSucceeds()
+    {
+        var device = new FakeEdifier(Hex("10 01"), version2: true)
+        {
+            Silent = [0xD0], State = Hex("04 FF FF 2C FF 00 00"), Scene = Hex("00 06"), SoundEffect = 1, NoWriteEchoes = true,
+        };
+        await RunAsync("EDIFIER Atom Max 2.0", device, false, async (controller, store) =>
+        {
+            Assert.True((await controller.SetNoiseControlAsync(new(NoiseControlMode.Transparency), Ct)).IsSuccess);
+            Assert.Equal(NoiseControlMode.Transparency, store.Current.NoiseControl?.Value.Mode);
+            Assert.True((await controller.SetEqualizerPresetAsync("edifier-eq-3", Ct)).IsSuccess);
+            Assert.True((await controller.SetOptionAsync(EdifierSettings.SceneOption, EdifierSettings.SceneGame, Ct)).IsSuccess);
+            Assert.Equal(EdifierSettings.SceneGame, Scene(store));
+            // Never sent twice: the toggle-like switch could flip back.
+            Assert.Equal(1, Writes(device, EdifierConstants.SetNoiseMode));
+            Assert.Equal(1, Writes(device, EdifierConstants.SetSoundEffect));
+            Assert.Equal(1, Writes(device, EdifierConstants.SetGameMode));
+            Assert.Null(store.Current.LastError);
+        });
+    }
+
+    [Fact]
+    public async Task AtomMax20_NoEchoAndTheReadBackShowsTheOldValueFailsAndReverts()
+    {
+        // The headset loses the write (no echo, still deep noise cancelling on every read-back).
+        var device = new FakeEdifier(Hex("10 01"), version2: true)
+        {
+            Silent = [0xD0], State = Hex("04 FF FF 2C FF 00 00"), Scene = Hex("00 06"), SoundEffect = 1, IgnoreWrites = true, NoWriteEchoes = true,
+        };
+        await RunAsync("EDIFIER Atom Max 2.0", device, false, async (controller, store) =>
+        {
+            var write = controller.SetNoiseControlAsync(new(NoiseControlMode.Off), Ct);
+            Assert.Equal(NoiseControlMode.Off, store.Current.NoiseControl?.Value.Mode);
+            var result = await write;
+            Assert.Equal(CommandStatus.Timeout, result.Status);
+            Assert.Equal(EdifierDeviceController.NotAppliedDetail, result.Detail);
+            Assert.Equal(new NoiseControlState(NoiseControlMode.NoiseCancellation, EdifierSettings.DeepLevel), store.Current.NoiseControl?.Value);
+            Assert.NotNull(store.Current.LastError);
+            Assert.Empty(store.Current.PendingCommands);
+            Assert.Equal(1, Writes(device, EdifierConstants.SetNoiseMode));
+            Assert.True(device.Requests.Count(r => r.Command == EdifierConstants.QueryNoiseMode) >= 4);
+        });
+    }
+
+    [Fact]
+    public async Task AtomMax20_ChangesMadeOnThePhoneAreShownFromTheirPushes()
+    {
+        var device = AtomMax();
+        await RunAsync("EDIFIER Atom Max 2.0", device, false, async (controller, store) =>
+        {
+            // C1-style echo of the phone's write, then a CC-style report, a sound effect and a scene.
+            device.PushFromPhone(0xC1, Hex("10 05"));
+            await WaitFor(() => store.Current.NoiseControl?.Value.Mode == NoiseControlMode.Off);
+            device.PushFromPhone(0xCC, Hex("10 03"));
+            await WaitFor(() => store.Current.NoiseControl?.Value.LevelId == EdifierSettings.WindLevel);
+            device.PushFromPhone(0xC4, Hex("02"));
+            await WaitFor(() => store.Current.Equalizer?.Value.ActivePresetId == "edifier-eq-2");
+            device.PushFromPhone(0x09, Hex("02 06"));
+            await WaitFor(() => Scene(store) == EdifierSettings.SceneSpatial);
+            device.PushFromPhone(0xD5, Hex("00"));
+            await WaitFor(() => store.Current.Equalizer?.Value.ActivePresetId == "edifier-eq-0");
+            Assert.Equal(StateSource.DeviceNotification, store.Current.NoiseControl?.Source);
+            // A later write from here still works.
+            Assert.True((await controller.SetNoiseControlAsync(new(NoiseControlMode.Transparency), Ct)).IsSuccess);
+        });
+    }
+
+    [Fact]
+    public async Task AtomMax20_WhileShownASilentChangeIsPickedUpByTheLightPoll()
+    {
+        var device = AtomMax();
+        var attention = new UiAttention();
+        var interval = EdifierDeviceController.WatchInterval;
+        EdifierDeviceController.WatchInterval = TimeSpan.FromMilliseconds(100);
+        try
+        {
+            await RunAsync("EDIFIER Atom Max 2.0", device, false, async (controller, store) =>
+            {
+                attention.SetWatched(this, true);
+                device.SetNoiseSilently(Hex("10 04"));
+                await WaitFor(() => store.Current.NoiseControl?.Value.Mode == NoiseControlMode.Transparency);
+                attention.SetWatched(this, false);
+            }, attention: attention);
+        }
+        finally
+        {
+            EdifierDeviceController.WatchInterval = interval;
+        }
+    }
+
+    [Fact]
+    public async Task AtomMax20_NoPollIsSentWhileAWriteWaitsForItsEcho()
+    {
+        var device = AtomMax();
+        device.EchoDelay = TimeSpan.FromMilliseconds(1100);
+        var attention = new UiAttention();
+        var interval = EdifierDeviceController.WatchInterval;
+        EdifierDeviceController.WatchInterval = TimeSpan.FromMilliseconds(50);
+        try
+        {
+            await RunAsync("EDIFIER Atom Max 2.0", device, false, async (controller, store) =>
+            {
+                attention.SetWatched(this, true);
+                await WaitFor(() => device.Requests.Count(r => r.Command == EdifierConstants.QueryNoiseMode) >= 3);
+                // A poll may be on the wire when the write starts; the write waits for it, then nothing else is sent.
+                Assert.True((await controller.SetNoiseControlAsync(new(NoiseControlMode.NoiseCancellation, EdifierSettings.WindLevel), Ct)).IsSuccess);
+                attention.SetWatched(this, false);
+                var requests = device.Requests;
+                var times = device.RequestTimes;
+                int write = requests.ToList().FindIndex(r => r.Command == EdifierConstants.SetNoiseMode);
+                Assert.True(write >= 0);
+                // Until the delayed echo arrived, nothing followed the write.
+                for (int i = write + 1; i < requests.Count && times[i] - times[write] < TimeSpan.FromMilliseconds(1000); i++)
+                {
+                    Assert.Fail($"request {requests[i].Command:X2} sent {(times[i] - times[write]).TotalMilliseconds} ms after the write");
+                }
+                Assert.Equal(EdifierSettings.WindLevel, store.Current.NoiseControl?.Value.LevelId);
+                Assert.Null(store.Current.LastError);
+            }, attention: attention);
+        }
+        finally
+        {
+            EdifierDeviceController.WatchInterval = interval;
+        }
+    }
+
+    private static async Task WaitFor(Func<bool> condition)
+    {
+        for (int i = 0; i < 150 && !condition(); i++) await Task.Delay(20, Ct);
+        Assert.True(condition());
+    }
+
     private static async Task RunAsync(string name, FakeEdifier device, bool allowExperimental,
-        Func<IDeviceController, DeviceStateStore, Task> assertions, EdifierPrompts? prompts = null)
+        Func<IDeviceController, DeviceStateStore, Task> assertions, EdifierPrompts? prompts = null, UiAttention? attention = null)
     {
         var identity = Device(name);
         var profile = (IControllableProfile)new DeviceProfileRegistry(EdifierProfiles.CreateBuiltIn()).Match(identity)!;
@@ -934,6 +1093,7 @@ public sealed class EdifierSettingsTests
         var emulator = Task.Run(() => device.RunAsync(stop.Token), Ct);
         await using var controller = profile.CreateController(device.Channel, context);
         if (prompts is not null) ((EdifierDeviceController)controller).Prompts = prompts;
+        if (attention is not null) ((EdifierDeviceController)controller).Attention = attention;
         try
         {
             Assert.True(await controller.InitializeAsync(Ct));
@@ -955,6 +1115,37 @@ public sealed class EdifierSettingsTests
     private sealed class FakeEdifier(byte[] noise, bool version2 = false, bool xor = false)
     {
         private readonly List<(byte Command, byte[] Payload)> _requests = [];
+        private readonly List<DateTime> _requestTimes = [];
+
+        /// <summary>When each request arrived (UTC), in the order of <see cref="Requests"/>.</summary>
+        public IReadOnlyList<DateTime> RequestTimes
+        {
+            get { lock (_requests) return [.. _requestTimes]; }
+        }
+
+        /// <summary>Write echoes (C1, 09, C4) arrive this late (Atom Max 2.0: once 1.06 s with the phone app open).</summary>
+        public TimeSpan EchoDelay { get; set; }
+
+        /// <summary>Writes are applied but never echoed here (the echo went to the phone's control link).</summary>
+        public bool NoWriteEchoes { get; init; }
+
+        /// <summary>Changes the noise mode silently (no frame to this link), as a change made elsewhere may be.</summary>
+        public void SetNoiseSilently(byte[] noise) => _noise = noise;
+
+        /// <summary>
+        /// The official app on the phone changed a setting: the headset applies it and sends this link the frame
+        /// <paramref name="command"/> with the new value (C1-style echo or CC/08/D5-style report).
+        /// </summary>
+        public void PushFromPhone(byte command, byte[] payload)
+        {
+            switch (command)
+            {
+                case 0xC1 or 0xCC: _noise = payload; break;
+                case 0xC4 or 0xD5: SoundEffect = payload[0]; break;
+                case 0x09 or 0x08: Scene = payload; break;
+            }
+            Channel.Receive(Encode(EdifierConstants.ResponseHeadBb, command, payload));
+        }
         private byte[] _noise = noise;
         private byte[]? _timer;
         private byte _game, _inEar = 1;
@@ -1040,7 +1231,11 @@ public sealed class EdifierSettingsTests
                     {
                         // A request in the other framing goes unanswered, as on the headset.
                         if (Parse(writes[handled]) is not (var command, var payload)) continue;
-                        lock (_requests) _requests.Add((command, payload));
+                        lock (_requests)
+                        {
+                            _requests.Add((command, payload));
+                            _requestTimes.Add(DateTime.UtcNow);
+                        }
                         if (command is 0x09 or 0xC4 or 0xC1 && DateTime.UtcNow < _busyUntil)
                         {
                             LostWrites++;
@@ -1060,7 +1255,18 @@ public sealed class EdifierSettingsTests
                             }
                         }
                         if (!IgnoreWrites && Announces(command, payload)) _busyUntil = DateTime.UtcNow + Prompt;
-                        if (!Silent.Contains(command) && Answer(command, payload) is { } reply) Channel.Receive(Encode(reply.Head, command, reply.Payload));
+                        if (Silent.Contains(command) || Answer(command, payload) is not { } reply) continue;
+                        byte[] frame = Encode(reply.Head, command, reply.Payload);
+                        if (command is 0xC1 or 0x09 or 0xC4)
+                        {
+                            if (NoWriteEchoes) continue;
+                            if (EchoDelay > TimeSpan.Zero)
+                            {
+                                _ = Task.Delay(EchoDelay, ct).ContinueWith(_ => Channel.Receive(frame), TaskScheduler.Default);
+                                continue;
+                            }
+                        }
+                        Channel.Receive(frame);
                     }
                     await Task.Delay(5, ct);
                 }
